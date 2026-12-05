@@ -596,10 +596,15 @@ gpu_graph_add_dependencies(gpu_graph_t graph,
                            size_t num_deps) noexcept -> gpu_error_t {
 #if CARBON_GRAPH_USE_HIP_ENTRY_POINTS
   return hipGraphAddDependencies(graph, from, to, num_deps);
+#elif defined(CUDART_VERSION) && CUDART_VERSION >= 13000
+  // CUDA 13 dropped the 4-argument form: the former *_v2 signature, which takes
+  // per-edge data, is now the default name. nullptr = default (zeroed) edge data.
+  return CARBON_GRAPH_STATUS(cudaGraphAddDependencies(graph, from, to, nullptr, num_deps));
 #else
   return CARBON_GRAPH_STATUS(cudaGraphAddDependencies(graph, from, to, num_deps));
 #endif
 }
+
 
 #undef CARBON_GRAPH_USE_HIP_ENTRY_POINTS
 #undef CARBON_GRAPH_STATUS
