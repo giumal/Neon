@@ -108,7 +108,20 @@ using carbon::bench::lbm::make_iteration_kernel_d3q19_bgk_fast;
 using carbon::bench::lbm::make_macroscopic_kernel;
 
 struct Options {
+  // Cubic-domain shorthand
   int64_t n = 128;
+
+  // Explicit global dimensions
+  int64_t nx = 0;
+  int64_t ny = 0;
+  int64_t nz = 0;
+
+  // Track which CLI arguments were explicitly supplied
+  bool n_set = false;
+  bool nx_set = false;
+  bool ny_set = false;
+  bool nz_set = false;
+
   int64_t iters = 1000;
   int64_t warmup = 100;
   int64_t reps = 1;
@@ -186,7 +199,10 @@ build_cli(Options& opts) -> clipp::group {
   using clipp::value;
   return clipp::group(
       (option("-h", "--help").set(opts.show_help) % "Show this help message and exit"),
-      (option("--n") & integer("n", opts.n)) % "Cavity edge length in cells (default 128)",
+      (option("--n") & integer("n", opts.n).set(opts.n_set)) %"Cubic domain: nx = ny = nz = n (default 128)",
+      (option("--nx") & integer("nx", opts.nx).set(opts.nx_set)) %"Global domain size along x",
+      (option("--ny") & integer("ny", opts.ny).set(opts.ny_set)) %"Global domain size along y",
+      (option("--nz") & integer("nz", opts.nz).set(opts.nz_set)) %"Global domain size along z",
       (option("--iters") & integer("iters", opts.iters)) %
           "Total iterations including warmup (default 1000)",
       (option("--warmup") & integer("warmup", opts.warmup)) %
@@ -281,10 +297,34 @@ parse_cli(int argc,
     std::cout << clipp::make_man_page(cli, argv[0], fmt) << '\n';
     return opts.show_help;
   }
-  if (opts.n < 4) {
-    std::cerr << "lbm_ldc: --n must be >= 4 (got " << opts.n << ")\n";
-    return false;
+  const bool explicit_dims = opts.nx_set || opts.ny_set || opts.nz_set;
+
+  // Do not allow mixing --n with --nx/--ny/--nz.
+  if (opts.n_set && explicit_dims) {
+      std::cerr << "lbm_ldc: --n cannot be combined with --nx, --ny, or --nz\n";
+      return false;
   }
+
+  if (explicit_dims) {
+      if (!opts.nx_set || !opts.ny_set || !opts.nz_set) {
+          std::cerr << "lbm_ldc: --nx, --ny, and --nz must be specified together\n";
+          return false;
+      }
+  } else {
+      // Default or explicitly requested cubic domain.
+      opts.nx = opts.n;
+      opts.ny = opts.n;
+      opts.nz = opts.n;
+  }
+
+  // Validate dimensions.
+  if (opts.nx < 4 || opts.ny < 4 || opts.nz < 4) {
+      std::cerr << "lbm_ldc: nx, ny, nz must all be >= 4 (got "
+                << opts.nx << "x" << opts.ny << "x" << opts.nz << ")\n";
+      return false;
+  }
+
+
   if (opts.iters <= 0) {
     std::cerr << "lbm_ldc: --iters must be > 0 (got " << opts.iters << ")\n";
     return false;
@@ -453,6 +493,15 @@ json_escape(const std::string& s) -> std::string {
   return out;
 }
 
+// helper, anywhere after struct Options
+[[nodiscard]] auto
+domain_string(const Options& opts) -> std::string {
+  if (opts.nx == opts.ny && opts.ny == opts.nz) {
+    return std::to_string(opts.nx);  // unchanged output for cubes
+  }
+  return std::to_string(opts.nx) + "x" + std::to_string(opts.ny) + "x" + std::to_string(opts.nz);
+}
+
 // Equilibrium population for component q at zero velocity and rho = 1: w_q.
 // The lid layer also seeds populations with the bounce-back lid-momentum
 // correction (-6 * w_q * ulb * (c_q . ulid)) so the very first iteration
@@ -580,7 +629,7 @@ run_benchmark(const Options& opts,
   const int total_gpu_count = use_mpi ? world_size : local_gpu_count;
 
   const carbon::Stencil stencil = make_lbm_stencil<Lattice>();
-  const carbon::int64_3d global{opts.n, opts.n, opts.n};
+  const carbon::int64_3d global{opts.nx,opts.ny,opts.nz};
 
   std::optional<carbon::ProcessGrid> pg;
   if constexpr (std::is_same_v<Grid, carbon::DenseDistributed> ||
@@ -620,7 +669,12 @@ run_benchmark(const Options& opts,
   // Re = u_lb * L / nu_lb  =>  nu_lb = u_lb * L / Re. omega is the BGK
   // (or KBC, beta = omega/2) relaxation timescale tied to nu via
   // nu = (1/omega - 1/2) / 3.
-  const double nu_lb = ulb * static_cast<double>(opts.n - 1) / opts.re;
+  // const double nu_lb = ulb * static_cast<double>(opts.n - 1) / opts.re;
+
+  const double characteristic_length =static_cast<double>(opts.ny - 1);
+  const double nu_lb =ulb * characteristic_length / opts.re;
+
+
   const double omega = 1.0 / (3.0 * nu_lb + 0.5);
   const LbmParameters<Real> params{static_cast<Real>(ulb), static_cast<Real>(omega)};
 
@@ -629,7 +683,7 @@ run_benchmark(const Options& opts,
         "lbm_ldc: lattice={} collision={} precision={} grid={} N={} iters={} "
         "warmup={} Re={:.3g} ulb={:.4g} omega={:.4g} GPUs={} local_gpus={} ranks={} "
         "decomposition={} Q={} halo_exchange={}",
-        lattice_name, collision_name, opts.precision, opts.grid, opts.n, opts.iters, opts.warmup,
+        lattice_name, collision_name, opts.precision, opts.grid, domain_string(opts), opts.iters, opts.warmup,
         opts.re, ulb, omega, total_gpu_count, local_gpu_count, world_size,
         decomposition_mode_name(dec_mode), Lattice::Q, opts.halo_exchange);
   }
@@ -757,7 +811,7 @@ run_benchmark(const Options& opts,
       const carbon::int32_3d dims = pg->dims();
       about << "\nprocess_grid=" << dims.x << 'x' << dims.y << 'x' << dims.z;
     }
-    about << "\nn=" << opts.n << "\nranks=" << world_size << "\ngpus=" << total_gpu_count
+    about << "\nn=" << domain_string(opts) << "\nranks=" << world_size << "\ngpus=" << total_gpu_count
           << "\nlattice=" << lattice_name << "\ncollision=" << collision_name
           << "\nprecision=" << opts.precision << "\noverlap=" << opts.overlap;
     if (!sk_ab.export_transfer_matrix_csv_file(opts.export_transfers_path, about.str())) {
@@ -870,8 +924,8 @@ run_benchmark(const Options& opts,
   }
   const double timing_seconds = Seconds(timing_ended - timing_started).count();
   const int64_t timed_iters = opts.iters - timed_start;
-  const double cells_per_iter =
-      static_cast<double>(opts.n) * static_cast<double>(opts.n) * static_cast<double>(opts.n);
+  const double cells_per_iter =static_cast<double>(opts.nx) *static_cast<double>(opts.ny) *static_cast<double>(opts.nz);
+
   const double mlups =
       (cells_per_iter * static_cast<double>(timed_iters)) / (1.0e6 * timing_seconds);
   const double overall_seconds = Seconds(timing_ended - overall_started).count();
@@ -912,13 +966,20 @@ run_benchmark(const Options& opts,
         lattice_name, collision_name, opts.precision, opts.grid, timed_iters, timing_seconds, mlups,
         mlups / static_cast<double>(total_gpu_count), overall_seconds, total_gpu_count,
         local_gpu_count, world_size, decomposition_mode_name(dec_mode));
-    std::cout << "MLUPS=" << mlups << " (cavity N=" << opts.n << " iters=" << timed_iters
-              << " gpus=" << total_gpu_count << " local_gpus=" << local_gpu_count
-              << " ranks=" << world_size << " grid=" << opts.grid
-              << " decomposition=" << decomposition_mode_name(dec_mode)
-              << " lattice=" << lattice_name << " collision=" << collision_name
-              << " precision=" << opts.precision << (use_mpi ? " transport=mpi+nccl" : "") << ")"
-              << '\n';
+        std::cout << "MLUPS=" << mlups
+                  << " (cavity=" << opts.nx << "x"
+                  << opts.ny << "x" << opts.nz
+                  << " iters=" << timed_iters
+                  << " gpus=" << total_gpu_count
+                  << " local_gpus=" << local_gpu_count
+                  << " ranks=" << world_size
+                  << " grid=" << opts.grid
+                  << " decomposition=" << decomposition_mode_name(dec_mode)
+                  << " lattice=" << lattice_name
+                  << " collision=" << collision_name
+                  << " precision=" << opts.precision
+                  << (use_mpi ? " transport=mpi+nccl" : "")
+                  << ")" << '\n';
     if (opts.reps > 1) {
       CARBON_LOG_INFO(
           "lbm_ldc: {} repetitions x {} iters  =>  MLUPS mean={:.2f} min={:.2f} "
@@ -994,7 +1055,7 @@ run_benchmark(const Options& opts,
       std::cout << "CHECKSUM=" << std::setprecision(12) << total_mass
                 << " MOMENTUM_X=" << total_momentum_x << " (grid=" << opts.grid
                 << " decomposition=" << decomposition_mode_name(dec_mode)
-                << " precision=" << opts.precision << " N=" << opts.n << " iters=" << opts.iters
+                << " precision=" << opts.precision << " N=" << domain_string(opts) << " iters=" << opts.iters
                 << ")" << '\n';
     }
   }
@@ -1095,7 +1156,13 @@ run_benchmark(const Options& opts,
     out << "  \"benchmark\": \"lbm_ldc\",\n";
     out << "  \"timestamp_utc\": \"" << utc_timestamp_now() << "\",\n";
     out << "  \"config\": {\n";
-    out << "    \"n\": " << opts.n << ",\n";
+    if (opts.nx == opts.ny && opts.ny == opts.nz) {
+        out << "    \"n\": " << opts.nx << ",\n";
+    } else {
+        out << "    \"nx\": " << opts.nx << ",\n";
+        out << "    \"ny\": " << opts.ny << ",\n";
+        out << "    \"nz\": " << opts.nz << ",\n";
+    }
     out << "    \"iters\": " << opts.iters << ",\n";
     out << "    \"warmup\": " << opts.warmup << ",\n";
     out << "    \"reps\": " << opts.reps << ",\n";
