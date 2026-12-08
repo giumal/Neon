@@ -58,7 +58,8 @@
 //                 Sum reduction that assumes nx*ny*nz reduced cells).
 //
 // Precision: --precision double (default) | single. fp32 is only instantiated for
-// --grid dense (compile time); the other grids are fp64.
+// --grid dense, --grid dense_distributed and --grid disg_distributed (compile time); the
+// other grids are fp64.
 //
 // What Skeleton buys
 // ------------------
@@ -511,7 +512,7 @@ build_cli(Options& opts) -> clipp::group {
           "single / single_fused are aliases of cg with --scalars device [--fused-dots]",
       (option("--precision") & value("dtype", opts.precision_raw)) %
           "double (default) | single (aliases fp64 / fp32 / float); single is only instantiated "
-          "for --grid dense",
+          "for --grid dense, dense_distributed and disg_distributed",
       (option("--grid") & value("kind", opts.grid_kind)) %
           "Grid family: dense | disg | block | dense_distributed | disg_distributed  "
           "(default: dense)",
@@ -2512,7 +2513,8 @@ run_grid(Grid& grid,
       return run_solver<Grid, float>(grid, sys, opts, grid_tag, ctx);
     } else {
       CARBON_LOG_ERROR(
-          "cg_poisson_unified: --precision single is only instantiated for --grid dense (got {})",
+          "cg_poisson_unified: --precision single is only instantiated for --grid dense, "
+          "dense_distributed or disg_distributed (got {})",
           grid_tag);
       return EXIT_FAILURE;
     }
@@ -2661,7 +2663,7 @@ main(int argc,
         dense_distributed.emplace(sys, global, stencil, carbon::BoundaryModeDistributed::Open,
                                   carbon::float32_3d{}, 1.0F, std::nullopt, halo_exchange);
       }
-      return run_grid<carbon::DenseDistributed, /*kAllowSingle=*/false>(
+      return run_grid<carbon::DenseDistributed, /*kAllowSingle=*/true>(
           *dense_distributed, sys, opts, "dense_distributed", ctx);
     }
     if (opts.grid_kind == "disg") {
@@ -2699,7 +2701,7 @@ main(int argc,
         // (System, int64_3d, Stencil)
         disg_distributed.emplace(sys, global, stencil);
       }
-      return run_grid<carbon::DenseDisgDistributed, /*kAllowSingle=*/false>(
+      return run_grid<carbon::DenseDisgDistributed, /*kAllowSingle=*/true>(
           *disg_distributed, sys, opts, "disg_distributed", ctx);
     }
     CARBON_LOG_ERROR(
