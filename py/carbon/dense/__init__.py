@@ -123,21 +123,21 @@ class DenseField:
             part = self.get_partition(dev, data_view)
             span = part.span
             halo_z = int(span.halo_z)
-            logic_x = int(span.logic_x)
-            logic_y = int(span.logic_y)
-            logic_z = int(span.logic_z)
-            pitch_xy = int(span.pitch_xy)
-            haloed_z = logic_z + 2 * halo_z
+            logic_x = int(span.haloed_x)
+            logic_y = int(span.haloed_y)
+            haloed_z = int(span.haloed_z)
+            logic_z = haloed_z - 2 * halo_z
+            pitch_xy = int(span.xy_slab_elements)
             n_elem = c * haloed_z * pitch_xy
             if n_elem == 0:
                 continue
 
             # Alias the partition storage (no deleter -> Warp will not free it).
             wp_buf = wp.array(
-                ptr=int(part.data_ptr),
+                ptr=int(part.data.ptr),
                 dtype=self.dtype,
                 shape=(n_elem,),
-                device=f"cuda:{dev}",
+                device=self.dense.system.get_device_name(dev),
             )
             host = wp_buf.numpy().reshape(c, haloed_z, pitch_xy)
             # Drop xy padding, split the packed xy slab into (y, x), and keep only the
@@ -273,8 +273,15 @@ class Dense:
             dtype = wp.float32
         return DenseField(self, components, dtype)
 
+    def new_sub_grid(self, labels: DenseField, mask=(1,), name: str = "sub_grid"):
+        """SubGrid of the owned cells whose ``uint8`` label is in ``mask`` (label values)."""
+        from ..sub_grid import SubGrid
+
+        return SubGrid(self, labels, mask, name)
+
     def get_span(self, device: int = 0, data_view: int = 0):
-        span = self.gate.CarbonDenseSpan()
+        """Kernel span for (``device``, ``data_view``): ``.span`` mirrors ``carbon::Dense::Span``."""
+        span = self.gate.CarbonDenseLaunchSpan()
         rc = self.gate.lib.carbonpy_dense_get_span(
             self.handle, device, data_view, ctypes.byref(span)
         )
@@ -282,17 +289,13 @@ class Dense:
             raise RuntimeError("carbonpy_dense_get_span failed")
         return span
 
-    def kernel(
-        self,
-        driver,
-        fields,
-        *,
-        name: str = "carbon_kernel",
-        access=None,
-    ):
-        from ..kernel import dense_kernel
-
-        return dense_kernel(driver, self, fields, name=name, access=access)
+    def get_iter_extent(self, device: int = 0, data_view: int = 0) -> tuple:
+        """``carbon::Dense::Span::iter_extent``: the (x, y, z) cells a ``data_view`` launch covers."""
+        ext = (ctypes.c_int64 * 3)()
+        rc = self.gate.lib.carbonpy_dense_get_iter_extent(self.handle, device, data_view, ext)
+        if rc != 0:
+            raise RuntimeError("carbonpy_dense_get_iter_extent failed")
+        return tuple(ext)
 
     def delete(self) -> None:
         if self.handle.value:

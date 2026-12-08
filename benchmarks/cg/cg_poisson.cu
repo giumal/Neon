@@ -92,6 +92,11 @@
 //                                max_iter = warmup + reps * N
 //   --tol_rel R / --tol_abs R    Relative / absolute residual tolerance
 //   --bd_min R --bd_max R        Dirichlet z-face values (default +1, -1)
+//   --precision {fp32|fp64}      Solver field / arithmetic precision (default fp64).
+//                                fp32 uses float fields, float reductions and
+//                                float CG scalars; the default tolerances are
+//                                tuned for fp64, so pass --tol_rel / --tol_abs
+//                                (e.g. 1e-5 / 1e-6) to converge in fp32.
 //   --report_every N             Log every N iterations (default 25)
 //   --warmup N                   Iterations excluded from timing (default 10)
 //   --reps N                     Split the timed iterations into N equal repetitions
@@ -1501,6 +1506,7 @@ write_cg_report(const Options& opts,
   out << "    \"reps\": " << opts.reps << ",\n";
   out << "    \"tol_rel\": " << opts.tol_rel << ",\n";
   out << "    \"tol_abs\": " << opts.tol_abs << ",\n";
+  out << "    \"precision\": \"" << json_escape(opts.precision) << "\",\n";
   out << "    \"grid\": \"" << json_escape(opts.grid_kind) << "\",\n";
   out << "    \"decomposition\": \"" << json_escape(ctx.decomposition) << "\",\n";
   out << "    \"halo_exchange\": \"" << json_escape(opts.halo_exchange) << "\",\n";
@@ -1549,6 +1555,9 @@ write_cg_report(const Options& opts,
   out << "    \"cells\": " << static_cast<int64_t>(cells) << ",\n";
   out << "    \"mdofs\": " << mdofs << ",\n";
   out << "    \"mdofs_per_gpu\": " << mdofs / static_cast<double>(gpu_count) << ",\n";
+  // LBM MLUPS analogues (1 DOF/cell ⇒ MDOF/s = million cells/s).
+  out << "    \"mcells_per_sec\": " << mdofs << ",\n";
+  out << "    \"mcells_per_sec_per_gpu\": " << mdofs / static_cast<double>(gpu_count) << ",\n";
   out << "    \"iteration_ms\": {\"median\": " << stats.median << ", \"mean\": " << stats.mean
       << ", \"min\": " << stats.min << ", \"max\": " << stats.max
       << ", \"stddev\": " << stats.stddev << "},\n";
@@ -2510,6 +2519,20 @@ run_grid(Grid& grid,
     }
   }
   return run_solver<Grid, double>(grid, sys, opts, grid_tag, ctx);
+}
+
+// --precision fp32|fp64 (validated in parse_cli) selects the Scalar of run_cg.
+template <typename Grid>
+auto
+run_cg_dispatch(Grid& grid,
+                carbon::System& sys,
+                const Options& opts,
+                std::string_view grid_tag,
+                const RunContext& ctx) -> int {
+  if (opts.precision == "fp32") {
+    return run_cg<float>(grid, sys, opts, grid_tag, ctx);
+  }
+  return run_cg<double>(grid, sys, opts, grid_tag, ctx);
 }
 
 }  // namespace

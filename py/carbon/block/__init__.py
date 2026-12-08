@@ -43,6 +43,12 @@ class BlockField:
             raise RuntimeError("carbonpy_block_field_get_partition failed")
         return part
 
+    def to_numpy(self):
+        """Gather every active cell from all devices into a ``(components, x, y, z)`` host array."""
+        from .._fieldops import block_to_numpy
+
+        return block_to_numpy(self)
+
     def delete(self) -> None:
         if self.handle.value:
             self.gate.lib.carbonpy_block_field_delete(ctypes.byref(self.handle))
@@ -64,6 +70,7 @@ class Block:
     ) -> None:
         self.system = system
         self.gate = system.gate
+        self.extent = (int(extent_x), int(extent_y), int(extent_z))
         self.handle = self.gate.handle_type()
         rc = self.gate.lib.carbonpy_block_new(
             ctypes.byref(self.handle),
@@ -74,6 +81,15 @@ class Block:
         )
         if rc != 0:
             raise RuntimeError("carbonpy_block_new failed")
+
+    @classmethod
+    def from_checkpoint(cls, system: "System", directory) -> "Block":
+        """Rebuild the Block a checkpoint was written from (same bricks, on ``system``'s GPUs)."""
+        from ..checkpoint import _KIND_BLOCK, new_grid_from_checkpoint
+
+        block, info = new_grid_from_checkpoint(cls, system, directory, _KIND_BLOCK)
+        block.extent = info["extent"]
+        return block
 
     def new_field(self, components: int = 1, dtype=None) -> BlockField:
         if dtype is None:
@@ -90,18 +106,6 @@ class Block:
         if rc != 0:
             raise RuntimeError("carbonpy_block_get_span failed")
         return span
-
-    def kernel(
-        self,
-        driver,
-        field,
-        *,
-        name: str = "carbon_kernel",
-        access=None,
-    ):
-        from ..kernel import block_kernel
-
-        return block_kernel(driver, self, field, name=name, access=access)
 
     def delete(self) -> None:
         if self.handle.value:

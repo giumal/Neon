@@ -601,7 +601,12 @@ gpu_graph_add_dependencies(gpu_graph_t graph,
   // per-edge data, is now the default name. nullptr = default (zeroed) edge data.
   return CARBON_GRAPH_STATUS(cudaGraphAddDependencies(graph, from, to, nullptr, num_deps));
 #else
+  // CUDA 13+ adds an optional edgeData parameter; pass nullptr for untyped edges.
+#if CUDART_VERSION >= 13000
+  return CARBON_GRAPH_STATUS(cudaGraphAddDependencies(graph, from, to, nullptr, num_deps));
+#else
   return CARBON_GRAPH_STATUS(cudaGraphAddDependencies(graph, from, to, num_deps));
+#endif
 #endif
 }
 

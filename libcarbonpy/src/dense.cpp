@@ -10,6 +10,7 @@
 #include <carbon/system.h>
 
 #include <cstdio>
+#include <cstring>
 #include <exception>
 #include <memory>
 #include <vector>
@@ -34,40 +35,36 @@ make_dense_stencil(int halo_radius) -> carbon::Stencil {
     return carbon::Stencil{};
   }
   const std::vector<carbon::int32_3d> points{
-      {-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1},
+      {-halo_radius, 0, 0},
+      {halo_radius, 0, 0},
+      {0, -halo_radius, 0},
+      {0, halo_radius, 0},
+      {0, 0, -halo_radius},
+      {0, 0, halo_radius},
   };
   return carbon::Stencil{points};
 }
 
 auto
-fill_dense_span(carbon::Dense* dense,
-                int device,
-                int data_view,
-                CarbonDenseSpan* out_span) -> int {
+dense_span_of(carbon::Dense* dense,
+              int device) -> const carbon::Dense::Span* {
   const auto& spans = dense->spans();
   if (device < 0 || static_cast<size_t>(device) >= spans.size()) {
+    return nullptr;
+  }
+  return &spans[static_cast<size_t>(device)];
+}
+
+auto
+fill_dense_span(carbon::Dense* dense,
+                int device,
+                CarbonDenseSpan* out_span) -> int {
+  const auto* span = dense_span_of(dense, device);
+  if (span == nullptr) {
     return -1;
   }
-  const auto& span = spans[static_cast<size_t>(device)];
-  const auto ext = span.iter_extent(int_to_view(data_view));
-  out_span->iter_x = ext.x;
-  out_span->iter_y = ext.y;
-  out_span->iter_z = ext.z;
-  const auto logic = span.logic_extent();
-  out_span->logic_x = logic.x;
-  out_span->logic_y = logic.y;
-  out_span->logic_z = logic.z;
-  out_span->pitch_xy = span.xy_slab_elements();
-  out_span->z_offset = span.z_offset();
-  out_span->halo_x = 0;
-  out_span->halo_y = 0;
-  out_span->halo_z = static_cast<int32_t>(span.halo_z());
-  const auto global = span.global_extent();
-  out_span->global_x = global.x;
-  out_span->global_y = global.y;
-  out_span->global_z = global.z;
-  out_span->boundary_mode = span.boundary_mode() == carbon::BoundaryMode::PeriodicZ ? 1 : 0;
-  out_span->data_view = static_cast<int32_t>(int_to_view(data_view));
+  static_assert(sizeof(*out_span) == sizeof(*span));
+  std::memcpy(out_span, span, sizeof(*out_span));
   return 0;
 }
 
@@ -113,20 +110,6 @@ namespace {
 using carbonpy::detail::dispatch_dtype;
 using carbonpy::detail::FieldBox;
 
-// Component counts instantiated for Dense fields. 1-4 cover the Cartesian
-// scalar/vector fields; 7/9/15/19/27 cover the LBM lattice sizes (D3Q7, D2Q9,
-// D3Q15, D3Q19, D3Q27) so XLB distribution / missing-mask fields allocate.
-#define CARBON_DENSE_FOR_EACH_COMPONENT_COUNT(X) \
-  X(1)                                           \
-  X(2)                                           \
-  X(3)                                           \
-  X(4)                                           \
-  X(7)                                           \
-  X(9)                                           \
-  X(15)                                          \
-  X(19)                                          \
-  X(27)
-
 template <typename T>
 auto
 dense_field_new(carbon::Dense* dense,
@@ -138,7 +121,7 @@ dense_field_new(carbon::Dense* dense,
     *out_field =                                                                                \
         new carbon::Dense::Field<T, C>(dense->newField<T, C>(carbon::MemorySide::Device, "f")); \
     return 0;
-    CARBON_DENSE_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
+    CARBON_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
 #undef CARBON_CASE
     default:
       return -1;
@@ -161,7 +144,7 @@ dense_halo_new(void* field,
   case C:                                                                                 \
     *out_halo = new carbon::Halo<T, C>(*static_cast<carbon::Dense::Field<T, C>*>(field)); \
     return 0;
-    CARBON_DENSE_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
+    CARBON_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
 #undef CARBON_CASE
     default:
       return -1;
@@ -177,7 +160,7 @@ dense_halo_delete(void* halo,
   case C:                                          \
     delete static_cast<carbon::Halo<T, C>*>(halo); \
     return 0;
-    CARBON_DENSE_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
+    CARBON_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
 #undef CARBON_CASE
     default:
       return -1;
@@ -198,7 +181,7 @@ dense_halo_run(void* halo,
     stream.wait();                                    \
     return 0;                                         \
   }
-    CARBON_DENSE_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
+    CARBON_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
 #undef CARBON_CASE
     default:
       return -1;
@@ -214,7 +197,7 @@ dense_field_delete(void* field,
   case C:                                                   \
     delete static_cast<carbon::Dense::Field<T, C>*>(field); \
     return 0;
-    CARBON_DENSE_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
+    CARBON_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
 #undef CARBON_CASE
     default:
       return -1;
@@ -271,13 +254,61 @@ extern "C" auto
 carbonpy_dense_get_span(void* dense_handle,
                         int device,
                         int data_view,
-                        CarbonDenseSpan* out_span) -> int {
+                        CarbonDenseLaunchSpan* out_span) -> int {
   if (dense_handle == nullptr || out_span == nullptr) {
     return -1;
   }
   try {
     auto* dense = static_cast<carbon::Dense*>(dense_handle);
-    return fill_dense_span(dense, device, data_view, out_span);
+    out_span->data_view = static_cast<uint8_t>(int_to_view(data_view));
+    return fill_dense_span(dense, device, &out_span->span);
+  } catch (...) {
+    return -1;
+  }
+}
+
+extern "C" auto
+carbonpy_dense_get_iter_extent(void* dense_handle,
+                               int device,
+                               int data_view,
+                               int64_t* out_extent) -> int {
+  if (dense_handle == nullptr || out_extent == nullptr) {
+    return -1;
+  }
+  try {
+    const auto* span = dense_span_of(static_cast<carbon::Dense*>(dense_handle), device);
+    if (span == nullptr) {
+      return -1;
+    }
+    const auto ext = span->iter_extent(int_to_view(data_view));
+    out_extent[0] = ext.x;
+    out_extent[1] = ext.y;
+    out_extent[2] = ext.z;
+    return 0;
+  } catch (...) {
+    return -1;
+  }
+}
+
+extern "C" auto
+carbonpy_dense_get_launch_block(void* dense_handle,
+                                int device,
+                                int data_view,
+                                uint32_t* out_block) -> int {
+  if (dense_handle == nullptr || out_block == nullptr) {
+    return -1;
+  }
+  try {
+    auto* dense = static_cast<carbon::Dense*>(dense_handle);
+    const auto& blocks = dense->gpu_block(int_to_view(data_view));
+    if (device < 0 || static_cast<size_t>(device) >= blocks.size()) {
+      return -1;
+    }
+    const carbon::LaunchShape block = blocks[static_cast<size_t>(device)];
+    out_block[0] = block.x;
+    out_block[1] = block.y;
+    out_block[2] = block.z;
+    return 0;
   } catch (...) {
     return -1;
   }
@@ -288,13 +319,16 @@ namespace {
 auto
 dense_set_partition(auto* field,
                     int device,
+                    int data_view,
                     CarbonDensePartition* out_part) -> int {
   const auto& parts = field->partitions();
   if (device < 0 || static_cast<size_t>(device) >= parts.size()) {
     return -1;
   }
-  const auto& part = parts[static_cast<size_t>(device)];
-  out_part->data_ptr = reinterpret_cast<uint64_t>(part.ptr());
+  auto part = parts[static_cast<size_t>(device)];
+  part.reset(part.ptr(), int_to_view(data_view), part.origin(), part.spacing());
+  static_assert(sizeof(part) == sizeof(out_part->data));
+  std::memcpy(&out_part->data, &part, sizeof(out_part->data));
   return 0;
 }
 
@@ -303,12 +337,14 @@ auto
 dense_get_partition(void* field,
                     int components,
                     int device,
+                    int data_view,
                     CarbonDensePartition* out_part) -> int {
   switch (components) {
-#define CARBON_CASE(C) \
-  case C:              \
-    return dense_set_partition(static_cast<carbon::Dense::Field<T, C>*>(field), device, out_part);
-    CARBON_DENSE_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
+#define CARBON_CASE(C)                                                                             \
+  case C:                                                                                          \
+    return dense_set_partition(static_cast<carbon::Dense::Field<T, C>*>(field), device, data_view, \
+                               out_part);
+    CARBON_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
 #undef CARBON_CASE
     default:
       return -1;
@@ -331,14 +367,13 @@ carbonpy_dense_field_get_partition(void* field_handle,
       return -1;
     }
     const int rc = dispatch_dtype(box->dtype, [&]<typename T>() -> int {
-      return dense_get_partition<T>(box->field, box->components, device, out_part);
+      return dense_get_partition<T>(box->field, box->components, device, data_view, out_part);
     });
     if (rc != 0) {
       return rc;
     }
     if (box->dense != nullptr) {
-      return fill_dense_span(static_cast<carbon::Dense*>(box->dense), device, data_view,
-                             &out_part->span);
+      return fill_dense_span(static_cast<carbon::Dense*>(box->dense), device, &out_part->span);
     }
     return 0;
   } catch (...) {

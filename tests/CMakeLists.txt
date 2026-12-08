@@ -190,6 +190,7 @@ carbon_add_cuda_unit_test(reduce_atomic)
 carbon_add_cuda_unit_test(reduce_fused_stencil)
 carbon_add_cuda_unit_test(reduce_scalar_read)
 carbon_add_cuda_unit_test(render_density)
+carbon_add_cuda_unit_test(render_fused_stencil)
 carbon_add_cuda_unit_test(render_surfel)
 carbon_add_cuda_unit_test(render_ray_march)
 carbon_add_cuda_unit_test(render_ray_march_sparse)
@@ -371,6 +372,12 @@ carbon_add_cuda_unit_test(native_io)
 # round-trip and a Dense -> DenseDisg cross-family read into the same global_extent.
 carbon_add_cuda_unit_test(native_io_disg)
 carbon_add_cuda_unit_test(checkpoint_dense)
+# Checkpoints on the other grids: DenseDisg (native file, GPU-count relayout), sparse Block and
+# the Mgrid tower (canonical brick order, topology check, bin / npy / npz, single-level save,
+# load_block / load_mgrid rebuild on a different GPU count).
+carbon_add_cuda_unit_test(checkpoint_dense_disg)
+carbon_add_cuda_unit_test(checkpoint_block)
+carbon_add_cuda_unit_test(checkpoint_mgrid)
 carbon_add_cuda_unit_test(hdf5_io)
 carbon_add_cuda_unit_test(nanovdb_io)
 carbon_add_cuda_unit_test(vtk_io)
@@ -380,6 +387,7 @@ carbon_add_cuda_unit_test(vtk_io)
 carbon_add_cuda_unit_test(dense_kernel)
 carbon_add_cuda_unit_test(partition_read)
 carbon_add_cuda_unit_test(partition_cursor)
+carbon_add_cuda_unit_test(stencil_halo_guard)
 carbon_add_cuda_unit_test(transfer_cuda)
 carbon_add_cuda_unit_test(integration)
 carbon_add_cuda_unit_test(partition_halo)
@@ -432,7 +440,9 @@ set(_carbon_multi_gpu_tests
   skeleton_scalar_pattern_multi_gpu
   skeleton_graph_executor
   mgrid_halo
+  stencil_halo_guard
   render_density
+  render_fused_stencil
   render_surfel
   render_ray_march
   render_ray_march_sparse)
@@ -578,6 +588,10 @@ if(CARBON_ENABLE_MPI AND MPI_FOUND)
   # CheckpointWriter::commit), per-rank shard layout (.bin.rankN), step / time
   # round-trip, and the global_extent-mismatch reader-ctor throw.
   carbon_add_mpi_cuda_test(checkpoint_dense_dist 2)
+  # Block / Mgrid checkpoints under MPI: per-rank payload + topology shards, the rank-0 global
+  # topology id, and load_block / load_mgrid reading every rank's topology shard.
+  carbon_add_mpi_cuda_test(checkpoint_block_dist 2)
+  carbon_add_mpi_cuda_test(checkpoint_mgrid_dist 2)
   # mgrid_dist: cross-rank (one-rank-per-GPU) MultiResBlock co-resident cross-level test.
   # Projects the coarsest z-cut down every level so a parent brick + all descendants share a
   # rank; verifies every owned cross-level read resolves locally (no halo / DistTransfer / NCCL
@@ -610,16 +624,22 @@ if(CARBON_ENABLE_PYTHON)
   # PYTHONPATH is replaced, not prepended, deliberately: these tests must run against the
   # fork whose external-type support they exercise. Path separator is POSIX-only, matching
   # the rest of this layer (the tests hardcode `linux_${machine}` library paths).
-  set(CARBON_WARP_PYTHONPATH "${CMAKE_SOURCE_DIR}/warp:${CMAKE_SOURCE_DIR}/py")
+  # When carbon is a submodule the fork is a sibling checkout (`../warp`).
+  if(EXISTS "${CMAKE_SOURCE_DIR}/../warp/warp/__init__.py")
+    set(_carbon_warp_default "${CMAKE_SOURCE_DIR}/../warp")
+  else()
+    set(_carbon_warp_default "${CMAKE_SOURCE_DIR}/warp")
+  endif()
+  set(CARBON_WARP_SOURCE_DIR "${_carbon_warp_default}" CACHE PATH "Warp checkout used by the Python tests")
+  set(CARBON_WARP_PYTHONPATH "${CARBON_WARP_SOURCE_DIR}:${CMAKE_SOURCE_DIR}/py")
 
-  # labels: `warp` selects this layer as a group (`ctest -L warp`); `gpu` / `cpu` follow the
-  # semantics documented above. Every one of these self-skips without a device, so only the
-  # pure-ctypes layout check earns the cpu label.
-  function(carbon_add_warp_test name)
+  # One registration helper for the Python layer. Labels: `warp` selects the group
+  # (`ctest -L warp`); `gpu` / `cpu` follow the semantics above. CPU tests need no device.
+  function(carbon_add_py_test name)
     cmake_parse_arguments(PARSE_ARGV 1 arg "CPU" "" "")
-    set(test_name "carbon_warp_${name}")
+    set(test_name "carbon_py_${name}")
     add_test(NAME ${test_name}
-      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_warp_${name}.py)
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_${name}.py)
     if(arg_CPU)
       set(lane "cpu")
     else()
@@ -630,48 +650,23 @@ if(CARBON_ENABLE_PYTHON)
       LABELS "warp;${lane}")
   endfunction()
 
-  # Environment gate for the whole warp layer — see tests/test_warp_gate.py. Speaks for the
-  # coverage of every `warp`-labelled test the way carbon_multi_gpu_gate speaks for
-  # needs_multi_device. cpu lane: it only inspects importability and the device count.
-  carbon_add_warp_test(gate CPU)
-  carbon_add_warp_test(pod_layout CPU)
+  # Environment gate — see tests/test_gate.py.
+  carbon_add_py_test(gate CPU)
+  carbon_add_py_test(pod_layout CPU)
+  carbon_add_py_test(mgrid_activation CPU)
 
-  carbon_add_warp_test(smoke)
-  carbon_add_warp_test(external_types)
-  carbon_add_warp_test(block_external_types)
-  carbon_add_warp_test(axpy)
-  carbon_add_warp_test(container_run)
-  carbon_add_warp_test(block_container_run)
-  carbon_add_warp_test(skeleton_sequence)
-  carbon_add_warp_test(mgrid_container_run)
-  carbon_add_warp_test(jacobi)
-  carbon_add_warp_test(skeleton_token_graph)
-  carbon_add_warp_test(mgrid_cross_level)
-  carbon_add_warp_test(multi_component)
-  carbon_add_warp_test(dtypes)
-  carbon_add_warp_test(kernel_decorator)
-  carbon_add_warp_test(kernel_factory)
-  carbon_add_warp_test(skeleton_factory)
-  carbon_add_warp_test(neighbour)
-  carbon_add_warp_test(skeleton_halo)
-  carbon_add_warp_test(skeleton_occ)
-  carbon_add_warp_test(field_halo_update)
-  # Registered 2026-08: these nine existed but were never added to ctest, so they ran only
-  # under scripts/py-test-cuda12.sh (which globs tests/test_warp_*.py through pytest) and
-  # never in a `ctest` run. mgrid_field_ops is the layer's only multi-component mgrid
-  # coverage, so the omission mattered.
-  carbon_add_warp_test(dense_readback)
-  carbon_add_warp_test(dense_spanless)
-  carbon_add_warp_test(dense_u8)
-  carbon_add_warp_test(field_fill)
-  carbon_add_warp_test(mgrid_field_ops)
-  carbon_add_warp_test(mgrid_multires)
-  carbon_add_warp_test(mgrid_spanless)
-  carbon_add_warp_test(mgrid_sparse)
-  carbon_add_warp_test(neon_aliases)
-
-  # Spike scaffolding for the two-layer binding plan: locks the nested-registered-type-return
-  # capability that both layers depend on, so a Warp fork bump cannot regress it silently.
-  # Retires with warp_probe.h once the real ValidatedIdx / fat-index types land.
-  carbon_add_warp_test(probe_nested_return)
+  carbon_add_py_test(checkpoint)
+  carbon_add_py_test(fields)
+  carbon_add_py_test(kernel_array)
+  carbon_add_py_test(kernel_axpy)
+  carbon_add_py_test(kernel_block)
+  carbon_add_py_test(kernel_dense)
+  carbon_add_py_test(kernel_halo)
+  carbon_add_py_test(kernel_jacobi_int64)
+  carbon_add_py_test(kernel_lbm_fields)
+  carbon_add_py_test(kernel_mgrid)
+  carbon_add_py_test(kernel_skeleton)
+  carbon_add_py_test(kernel_sub_grid)
+  carbon_add_py_test(kernel_values)
+  carbon_add_py_test(system_devices)
 endif()

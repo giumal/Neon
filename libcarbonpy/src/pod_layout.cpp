@@ -1,14 +1,27 @@
 #include <carbonpy/carbonpy.h>
 #include <carbonpy/pod_layout_checks.h>
+#include <carbonpy/warp_dense.h>
+
+#include <carbon/data_view.h>
+#include <carbon/detail/dense/partition.h>
 
 #include <cstddef>
+#include <cstring>
 
 namespace {
 
-const auto k_layout_checked = []() {
-  carbonpy::detail::check_all_pod_layouts();
+template <typename Pod,
+          typename Native>
+auto
+copy_native(const Native& native,
+            Pod* out) -> int {
+  static_assert(sizeof(Pod) == sizeof(Native));
+  if (out == nullptr) {
+    return -1;
+  }
+  std::memcpy(out, &native, sizeof(Pod));
   return 0;
-}();
+}
 
 }  // namespace
 
@@ -18,70 +31,57 @@ CARBONPY_API auto
 carbonpy_sizeof_dense_span() -> int {
   return static_cast<int>(sizeof(CarbonDenseSpan));
 }
+CARBONPY_API auto
+carbonpy_sizeof_dense_launch_span() -> int {
+  return static_cast<int>(sizeof(CarbonDenseLaunchSpan));
+}
+CARBONPY_API auto
+carbonpy_offsetof_dense_launch_span_data_view() -> int {
+  return static_cast<int>(offsetof(CarbonDenseLaunchSpan, data_view));
+}
+CARBONPY_API auto
+carbonpy_sizeof_dense_idx() -> int {
+  return static_cast<int>(sizeof(CarbonDenseIdx));
+}
+CARBONPY_API auto
+carbonpy_sizeof_dense_partition_data() -> int {
+  return static_cast<int>(sizeof(CarbonDensePartitionData));
+}
+CARBONPY_API auto
+carbonpy_sizeof_dense_partition() -> int {
+  return static_cast<int>(sizeof(CarbonDensePartition));
+}
+CARBONPY_API auto
+carbonpy_offsetof_dense_partition_span() -> int {
+  return static_cast<int>(offsetof(CarbonDensePartition, span));
+}
+CARBONPY_API auto
+carbonpy_sizeof_neighbour_value_u8() -> int {
+  return static_cast<int>(sizeof(carbon_warp::CarbonNeighbourValueU8));
+}
+CARBONPY_API auto
+carbonpy_sizeof_neighbour_value_f64() -> int {
+  return static_cast<int>(sizeof(carbon_warp::CarbonNeighbourValueF64));
+}
 
 CARBONPY_API auto
-carbonpy_offsetof_dense_span_iter_x() -> int {
-  return static_cast<int>(offsetof(CarbonDenseSpan, iter_x));
+carbonpy_probe_dense_span(CarbonDenseSpan* out) -> int {
+  const carbon::detail::dense::Span span({11, 12, 13}, {14, 15, 16}, 17, 18, 19,
+                                         carbon::BoundaryMode::PeriodicZ, {20.5F, 21.5F, 22.5F},
+                                         23.5F);
+  return copy_native(span, out);
 }
 CARBONPY_API auto
-carbonpy_offsetof_dense_span_iter_y() -> int {
-  return static_cast<int>(offsetof(CarbonDenseSpan, iter_y));
+carbonpy_probe_dense_idx(CarbonDenseIdx* out) -> int {
+  const carbon::detail::dense::Idx idx({31, 32, 33}, 34);
+  return copy_native(idx, out);
 }
 CARBONPY_API auto
-carbonpy_offsetof_dense_span_iter_z() -> int {
-  return static_cast<int>(offsetof(CarbonDenseSpan, iter_z));
-}
-CARBONPY_API auto
-carbonpy_offsetof_dense_span_logic_x() -> int {
-  return static_cast<int>(offsetof(CarbonDenseSpan, logic_x));
-}
-CARBONPY_API auto
-carbonpy_offsetof_dense_span_logic_y() -> int {
-  return static_cast<int>(offsetof(CarbonDenseSpan, logic_y));
-}
-CARBONPY_API auto
-carbonpy_offsetof_dense_span_logic_z() -> int {
-  return static_cast<int>(offsetof(CarbonDenseSpan, logic_z));
-}
-CARBONPY_API auto
-carbonpy_offsetof_dense_span_pitch_xy() -> int {
-  return static_cast<int>(offsetof(CarbonDenseSpan, pitch_xy));
-}
-CARBONPY_API auto
-carbonpy_offsetof_dense_span_z_offset() -> int {
-  return static_cast<int>(offsetof(CarbonDenseSpan, z_offset));
-}
-CARBONPY_API auto
-carbonpy_offsetof_dense_span_halo_x() -> int {
-  return static_cast<int>(offsetof(CarbonDenseSpan, halo_x));
-}
-CARBONPY_API auto
-carbonpy_offsetof_dense_span_halo_y() -> int {
-  return static_cast<int>(offsetof(CarbonDenseSpan, halo_y));
-}
-CARBONPY_API auto
-carbonpy_offsetof_dense_span_halo_z() -> int {
-  return static_cast<int>(offsetof(CarbonDenseSpan, halo_z));
-}
-CARBONPY_API auto
-carbonpy_offsetof_dense_span_global_x() -> int {
-  return static_cast<int>(offsetof(CarbonDenseSpan, global_x));
-}
-CARBONPY_API auto
-carbonpy_offsetof_dense_span_global_y() -> int {
-  return static_cast<int>(offsetof(CarbonDenseSpan, global_y));
-}
-CARBONPY_API auto
-carbonpy_offsetof_dense_span_global_z() -> int {
-  return static_cast<int>(offsetof(CarbonDenseSpan, global_z));
-}
-CARBONPY_API auto
-carbonpy_offsetof_dense_span_boundary_mode() -> int {
-  return static_cast<int>(offsetof(CarbonDenseSpan, boundary_mode));
-}
-CARBONPY_API auto
-carbonpy_offsetof_dense_span_data_view() -> int {
-  return static_cast<int>(offsetof(CarbonDenseSpan, data_view));
+carbonpy_probe_dense_partition_data(CarbonDensePartitionData* out) -> int {
+  const carbon::detail::dense::Partition<float, 1> part(
+      reinterpret_cast<float*>(0x4142434445464748), carbon::DataView::Boundary,
+      {49.5F, 50.5F, 51.5F}, 52.5F);
+  return copy_native(part, out);
 }
 
 CARBONPY_API auto
@@ -112,6 +112,10 @@ carbonpy_offsetof_block_span_n_internal() -> int {
 CARBONPY_API auto
 carbonpy_offsetof_block_span_iter_block_count() -> int {
   return static_cast<int>(offsetof(CarbonBlockSpan, iter_block_count));
+}
+CARBONPY_API auto
+carbonpy_offsetof_block_span_iter_block_offset() -> int {
+  return static_cast<int>(offsetof(CarbonBlockSpan, iter_block_offset));
 }
 CARBONPY_API auto
 carbonpy_offsetof_block_span_mem_x() -> int {
@@ -169,6 +173,14 @@ carbonpy_offsetof_mgrid_partition_child_block_id_ptr() -> int {
 CARBONPY_API auto
 carbonpy_offsetof_mgrid_partition_child_span() -> int {
   return static_cast<int>(offsetof(CarbonMgridPartition, child_span));
+}
+CARBONPY_API auto
+carbonpy_offsetof_mgrid_partition_level() -> int {
+  return static_cast<int>(offsetof(CarbonMgridPartition, level));
+}
+CARBONPY_API auto
+carbonpy_offsetof_mgrid_partition_level_scale() -> int {
+  return static_cast<int>(offsetof(CarbonMgridPartition, level_scale));
 }
 
 }  // extern "C"
