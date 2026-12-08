@@ -1506,7 +1506,6 @@ write_cg_report(const Options& opts,
   out << "    \"reps\": " << opts.reps << ",\n";
   out << "    \"tol_rel\": " << opts.tol_rel << ",\n";
   out << "    \"tol_abs\": " << opts.tol_abs << ",\n";
-  out << "    \"precision\": \"" << json_escape(opts.precision) << "\",\n";
   out << "    \"grid\": \"" << json_escape(opts.grid_kind) << "\",\n";
   out << "    \"decomposition\": \"" << json_escape(ctx.decomposition) << "\",\n";
   out << "    \"halo_exchange\": \"" << json_escape(opts.halo_exchange) << "\",\n";
@@ -2519,20 +2518,6 @@ run_grid(Grid& grid,
     }
   }
   return run_solver<Grid, double>(grid, sys, opts, grid_tag, ctx);
-}
-
-// --precision fp32|fp64 (validated in parse_cli) selects the Scalar of run_cg.
-template <typename Grid>
-auto
-run_cg_dispatch(Grid& grid,
-                carbon::System& sys,
-                const Options& opts,
-                std::string_view grid_tag,
-                const RunContext& ctx) -> int {
-  if (opts.precision == "fp32") {
-    return run_cg<float>(grid, sys, opts, grid_tag, ctx);
-  }
-  return run_cg<double>(grid, sys, opts, grid_tag, ctx);
 }
 
 }  // namespace
